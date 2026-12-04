@@ -130,6 +130,12 @@ enum Variant: Equatable {
 
 声音与触控仍在 iPhone 上完成。
 
+### 手把按键控制投屏（实验）—— 已结案：鸿150 不可用
+
+设置里的「手把按键控制投屏（实验）」开关在本车型上**无法实现预期功能**，请保持关闭。经过 v1.1 至 v1.9 的多次实测与抓包，结论是：钱江鸿150 的仪表蓝牙没有注册为 iPhone 的 A2DP 音频输出，iOS 因此不会向 App 投递 AVRCP 媒体键，手把的 ENTER / SELECT 按键永远到不了 App。这是仪表固件/硬件限制，不是 App 缺陷。
+
+完整的调查过程、证据与替代方案见 [docs/QJ-HANDLEBAR-KEYS-CONCLUSION.md](docs/QJ-HANDLEBAR-KEYS-CONCLUSION.md)。替代方案：Siri 语音控制，或独立蓝牙遥控器（模拟标准媒体键）。
+
 ### 常见问题
 
 **连不上，日志报 `Network.NWError -65555 NoAuth`**
