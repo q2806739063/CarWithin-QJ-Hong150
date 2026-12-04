@@ -13,6 +13,18 @@ struct DisplayViewArea: Equatable {
     /// CarPlay needs at least 320 points on each side (see the Tailing output); keep that much.
     static let minimumSide = 320
 
+    /// 常用显示区域预设，供设置页单选。bottom 值受 320px 最小高度限制。
+    struct Preset {
+        let title: String
+        let area: DisplayViewArea
+    }
+    static let presets: [Preset] = [
+        Preset(title: CWL("全屏"), area: .full),
+        Preset(title: CWL("底部留 160px（鸿150 信息条）"), area: DisplayViewArea(bottom: 160)),
+        Preset(title: CWL("底部留 80px"), area: DisplayViewArea(bottom: 80)),
+        Preset(title: CWL("底部留 30px"), area: DisplayViewArea(bottom: 30))
+    ]
+
     var isFull: Bool { self == .full }
 
     struct Rect: Equatable {

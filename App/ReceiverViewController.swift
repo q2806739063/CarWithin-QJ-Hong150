@@ -3461,9 +3461,19 @@ extension ReceiverViewController {
                 }, for: .valueChanged)
                 return .control(title, stepper)
             }
+            var presetRows: [SettingsRow] = DisplayViewArea.presets.map { preset in
+                var row = SettingsRow.action(preset.title) {
+                    guard !self.running else { return }
+                    preset.area.save(output: output)
+                    (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
+                }
+                row.checked = { DisplayViewArea.load(output: output) == preset.area }
+                return row
+            }
             return [
                 SettingsSection(self.headUnitOutput.selectedTitle, [.view(preview), .view(summary)]),
-                SettingsSection(CWL("边距"), footer: (self.editingLockedFooter.map { $0 + "\n" } ?? "")
+                SettingsSection(CWL("预设"), footer: CWL("选一个常用布局；鸿150 仪表原生信息条占底部约一半，选「底部留 160px」可让导航避开它。"), presetRows),
+                SettingsSection(CWL("自定义边距"), footer: (self.editingLockedFooter.map { $0 + "\n" } ?? "")
                     + CWL("按输出画面的像素计算，每种输出分别保存，下次启动 CarPlay 时生效。区域每边至少保留 320 像素。"), [
                     margin(CWL("左"), \.left, limit: plan.width),
                     margin(CWL("右"), \.right, limit: plan.width),
