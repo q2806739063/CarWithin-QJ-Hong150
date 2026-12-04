@@ -147,6 +147,10 @@ enum Variant: Equatable {
 **能出画但几秒后断开**
 日志里若没有「双通道保活已开启」，说明安装的是旧版本，需更新到本分支构建的 IPA。
 
+## 调试记录
+
+本分支从投屏适配到手把按键结案的完整调试过程（含每个 bug 的现象、日志证据、推理与修复）见 [docs/DEBUG-HISTORY.md](docs/DEBUG-HISTORY.md)。手把按键为何在本车型不可行的最终结论见 [docs/QJ-HANDLEBAR-KEYS-CONCLUSION.md](docs/QJ-HANDLEBAR-KEYS-CONCLUSION.md)。
+
 ## 编译
 
 本仓库提供 GitHub Actions 一键构建，见 [README-GITHUB-BUILD.md](README-GITHUB-BUILD.md)。本地 macOS + Xcode 编译请按上游 `SOURCE-BUILD.md`，并按 [`App/BundledIdentity/README.md`](App/BundledIdentity/README.md) 准备配件认证身份。
