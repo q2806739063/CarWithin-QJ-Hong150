@@ -395,7 +395,9 @@ final class NativeReceiver {
         log(message); stopOnQueue()
         DispatchQueue.main.async { [weak self] in self?.onFailure?() }
     }
-    func stop() { queue.async { [weak self] in self?.stopOnQueue() } }
+    func stop(keepVehicleProjection: Bool = false) { queue.async { [weak self] in self?.stopOnQueue(keepVehicleProjection: keepVehicleProjection) } }
+    /// 暂停仪表送帧但保留连接（钱江 PXC 档位避免仪表卡死）。
+    func suspendVehicleProjection() { queue.async { [weak self] in self?.motorcyclePXC.suspend() } }
     private var activeMedia: CarPlayMediaSession? { sessions.values.first(where: { $0.media != nil })?.media }
     /// All fingers currently held by `source` (normalized 0…1); an empty list releases them.
     func touches(source: String, _ points: [TouchPoint]) {
@@ -502,7 +504,7 @@ final class NativeReceiver {
     private static func containsRandomAccess(_ accessUnit: Data, codec: VideoCodec) -> Bool {
         (try? AnnexB.units(in: accessUnit))?.contains { codec.isRandomAccess($0) } ?? false
     }
-    private func stopOnQueue() {
+    private func stopOnQueue(keepVehicleProjection: Bool = false) {
         DispatchQueue.main.async { [weak self] in self?.discoveryService?.stop(); self?.discoveryService = nil }
         generation = UUID(); listener?.cancel(); listener = nil
         receivedBrowserVideo = false
@@ -516,7 +518,12 @@ final class NativeReceiver {
         kove800XEY.stop()
         koveVideoSource.invalidate()
         motorcycle.stop()
-        motorcyclePXC.stop()
+        if keepVehicleProjection {
+            // 钱江 PXC 档位：暂停送帧但保留仪表连接与心跳，避免仪表卡在投屏态无法再次探测。
+            motorcyclePXC.suspend()
+        } else {
+            motorcyclePXC.stop()
+        }
         cfmoto5.stop()
         cfmoto62.stop()
         tailing.stop()

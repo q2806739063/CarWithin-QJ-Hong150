@@ -2239,7 +2239,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         skippedLocalVideo = false
         videoActions.isHidden = true; controlBar.isHidden = true
         displayedVideo = false; didRequestImmediatePiP = false
-        receiver.onListening = nil; bluetooth.stop(); sameDevice.stop(); controlBrowser.stop(); receiver.stop()
+        receiver.onListening = nil; bluetooth.stop(); sameDevice.stop(); controlBrowser.stop()
+        if outputMode == .qjHong150 {
+            // 钱江鸿150：停 CarPlay 画面但保留 PXC 连接与心跳，避免仪表卡在投屏态
+            // （该仪表没有"退出投屏"命令，一旦断开必须重启车机才能重新探测）。
+            receiver.stop(keepVehicleProjection: true)
+            log(CWL("仪表连接已保留（仅停止 CarPlay 画面）"))
+        } else {
+            receiver.stop()
+        }
         receiverBrowser.stop()
         modeControl.isEnabled = true
         UIApplication.shared.isIdleTimerDisabled = false; setEditing(true)

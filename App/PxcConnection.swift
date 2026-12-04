@@ -62,6 +62,9 @@ final class PxcConnection: @unchecked Sendable {
     private var probePort: UInt16 = Port.probe
     private var discoveryPackage: String?
     private let packageOverride: String?
+    /// 画面暂停期间不阻塞等待仪表拉帧（仅维持心跳）。
+    private let paused = NSCondition()
+    private var framePaused = false
     private let discoversEasyConn: Bool
     private let variant: Variant
     private let phone: TailingPhoneInfo
@@ -690,7 +693,21 @@ final class PxcConnection: @unchecked Sendable {
 
     // MARK: - 逐帧发送
 
+    /// 由 CfmotoOutput 在「停留 PXC 连接、仅停画面」时调用。
+    func setFramePaused(_ paused: Bool) {
+        self.paused.lock(); self.framePaused = paused; self.paused.broadcast(); self.paused.unlock()
+        condition.lock(); condition.broadcast(); condition.unlock()
+    }
+
     func waitForH264Request() throws {
+        paused.lock()
+        let isPaused = framePaused
+        paused.unlock()
+        if isPaused {
+            // 暂停期间短等即可，让调用方尽快回到检查 suspended 的位置。
+            Thread.sleep(forTimeInterval: 0.05)
+            return
+        }
         condition.lock()
         defer { condition.unlock() }
         let deadline = Date().addingTimeInterval(10)

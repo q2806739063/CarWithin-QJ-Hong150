@@ -56,6 +56,11 @@ final class CfmotoOutput {
     func start(localAddress: String, targetAddress: String, phone: TailingPhoneInfo, profile: CfmotoProfile,
                onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
                requestKeyframe: @escaping () -> Void, onGiveUp: (() -> Void)? = nil) {
+        // 钱江等 PXC 档位「停止」后保留会话（避免仪表卡在投屏态），再次启动时直接恢复。
+        if let existing = session, existing.canResume {
+            existing.resume()
+            return
+        }
         stop()
         let next = Session(queue: queue, localAddress: localAddress, targetAddress: targetAddress,
                            phone: phone, profile: profile,
@@ -63,6 +68,13 @@ final class CfmotoOutput {
         session = next
         next.start()
     }
+
+    /// 暂停送帧但保留 PXC 连接与心跳，避免仪表停留在投屏态导致再次启动无法探测。
+    func suspend() {
+        session?.suspend()
+    }
+
+    var hasSuspendedSession: Bool { session?.canResume ?? false }
 
     func append(_ data: Data, codec: VideoCodec, keyframe: Bool) {
         guard codec == .h264 else { return }
@@ -86,6 +98,22 @@ final class CfmotoOutput {
         private let lock = NSLock()
         private var cancelled = false
         private var acceptingFrames = true
+        private var suspended = false
+
+        var canResume: Bool { lock.withLock { !cancelled && suspended } }
+        func suspend() {
+            lock.withLock { suspended = true }
+            lock.withLock { connection }?.setFramePaused(true)
+        }
+        func resume() {
+            // 清掉暂停期间的旧画面，让恢复后的首帧走关键帧路径。
+            queue.async { [weak self] in
+                guard let self else { return }
+                self.lock.withLock { self.suspended = false }
+                self.lock.withLock { self.connection }?.setFramePaused(false)
+                self.latest = nil
+            }
+        }
         private var queued = 0
         private var receivedFrames = 0
         private var skipping = false
@@ -192,6 +220,12 @@ final class CfmotoOutput {
                         let interval = 1.0 / Double(effectiveFps)
                         while active {
                             try conn.checkHealth()
+                            // 暂停期间只维持连接与心跳，不向仪表送画面。
+                            if lock.withLock({ suspended }) {
+                                if respondsToEveryPull { try conn.sendEmptyFrame() }
+                                Thread.sleep(forTimeInterval: 0.05)
+                                continue
+                            }
                             if respondsToEveryPull { try conn.waitForH264Request() }
                             let ready = queue.sync { latest != nil }
                             if waivablePullDelay {
