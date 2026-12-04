@@ -143,6 +143,14 @@ final class CfmotoOutput {
                     profile.pxcVariant == .ns150la ? NS150LAIdentity.load : TailingIdentity.load
                 while active {
                     var attemptAddress = localAddress
+                    // 重连时刷新本机 IP：Wi-Fi 重新关联后 iPhone 可能换到别的网段（例如 192.168.1.x），
+                    // 继续用旧 IP 绑定会报 EADDRNOTAVAIL(49)，表现为「锻炼后回来怎么都连不上」。
+                    // wakeProbe 车型有自己更严格的地址校验，这里只处理其它车型（含钱江鸿150）。
+                    if !profile.pxcVariant.usesWakeProbe, disconnectedSince != nil,
+                       let current = ReceiverConfiguration.wifiIPv4Address(), current != attemptAddress {
+                        onLog("\(profile.label) 重连时检测到本机 IP 变化：\(attemptAddress) → \(current)")
+                        attemptAddress = current
+                    }
                     if profile.pxcVariant.usesWakeProbe, let since = disconnectedSince {
                         if reconnectExpired(since: since) { break }
                         guard let current = PxcConnection.ns150laRetryAddress(
