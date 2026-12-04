@@ -106,13 +106,14 @@ final class CfmotoOutput {
             lock.withLock { connection }?.setFramePaused(true)
         }
         func resume() {
-            // 清掉暂停期间的旧画面，让恢复后的首帧走关键帧路径。
-            queue.async { [weak self] in
-                guard let self else { return }
-                self.lock.withLock { self.suspended = false }
-                self.lock.withLock { self.connection }?.setFramePaused(false)
-                self.latest = nil
+            // 同步清状态，保证 start() 返回后 canResume 立即为 false。
+            let conn = lock.withLock { () -> PxcConnection? in
+                suspended = false
+                return connection
             }
+            conn?.setFramePaused(false)
+            // 清掉暂停期间的旧画面，让恢复后的首帧走关键帧路径。
+            queue.async { [weak self] in self?.latest = nil }
         }
         private var queued = 0
         private var receivedFrames = 0
