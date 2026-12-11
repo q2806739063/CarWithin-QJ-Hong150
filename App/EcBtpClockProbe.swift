@@ -107,7 +107,7 @@ final class EcBtpClockProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         guard active else { return }
-        onLog?("已连接 \(peripheral.name ?? "?"），枚举服务")
+        onLog?("已连接 \(peripheral.name ?? "?")，枚举服务")
         peripheral.discoverServices(Self.serviceUUIDs)
     }
 
