@@ -61,7 +61,7 @@ final class EcBtpClockProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         timer.setEventHandler { [weak self] in self?.stop() }
         timer.resume()
         stopTimer = timer
-        onLog("启动 BLE 扫描（60 秒，只监听不发送）")
+        onLog?("启动 BLE 扫描（60 秒，只监听不发送）")
     }
 
     func stop() {
