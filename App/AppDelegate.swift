@@ -16,6 +16,16 @@ struct OpenCarWithinIntent: AppIntent {
 
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
+    /// 诊断版：冷启动后自动监听 60 秒仪表 BLE 时钟请求（只监听不发送）。
+    /// 结果写入 LocalDiagnosticLog，导出诊断日志即可查看。
+    private let clockProbe = EcBtpClockProbe()
+
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        LocalDiagnosticLog.append("EC-BTP 诊断版启动，开始 60 秒时钟探针")
+        clockProbe.start()
+        return true
+    }
+
     func application(_ application: UIApplication, configurationForConnecting connectingSceneSession: UISceneSession,
                      options: UIScene.ConnectionOptions) -> UISceneConfiguration {
         let configuration = UISceneConfiguration(name: "Receiver", sessionRole: connectingSceneSession.role)
