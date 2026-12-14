@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // 协议帧格式与 UUID 表来自 MOTO-HUB（vincenzobpt/MOTO-HUB, AGPL-3.0），
-// 原实现见 EcBtpProtocol.kt / EcBtpTimeLink.kt。
+// 原实现见 EcBtpProtocol.kt / EcBtpTimeLink.kt / EcBtpClockLab.kt。
 import CoreBluetooth
 import Foundation
 
-/// 诊断：监听仪表是否通过 BLE 的 EC-BTP 协议请求时钟。
+/// 主动向仪表的 BLE EC-BTP 通道推送时间（官方 Carbit `sendSyncTime()` 的形状）。
 ///
-/// 只监听、不回复。官方 Carbit App 能扛过熄火断电的时间写入走的是这条 BLE 通道
-/// （CMD_SYNC_TIME），而 PXC/WiFi 的时间同步只是显示用。本探针用于确认钱江鸿150
-/// 的仪表是否也走这套协议，再决定要不要做正式修复。
+/// 背景：熄火后车机时间重置。PXC/WiFi 的时间同步只显示用，真正持久化的是官方 App
+/// 通过 BLE 主动推的 `CMD_SYNC_TIME` 帧。诊断版证实仪表（Moto-45A761，FFE0/FFF0 服务，
+/// FFE1/FFF1 特征）连上后保持沉默——因为它不等请求，官方是 unsolicited push。
 ///
-/// 安全约束：扫描过滤只匹配 Carbit 的服务 UUID；只有对方先发来**校验通过**的
-/// EC-BTP 帧才记录，不会误判对讲机/OBD/胎压传感器，也绝不发送任何数据。
+/// 本版按官方形状主动推：payload = epoch 毫秒 + 时区偏移（中国 +8h），8 字节小端。
+/// 连接建立、发现可写特征后推送一次；为覆盖"投屏启动后"的窗口，60 秒内每 10 秒重推。
+///
+/// 安全约束：只连 Carbit 服务 UUID 的设备，只写已知 EC-BTP 特征。
 final class EcBtpClockProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     private enum Frame {
         static let start: UInt8 = 0x24
@@ -20,7 +22,7 @@ final class EcBtpClockProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         static let queryTime: UInt8 = 0x55
     }
 
-    /// Carbit Ride 的服务表（遥控 + 仪表通道）。fff0/b360 在多个车型上出现。
+    /// Carbit Ride 的服务表（遥控 + 仪表通道）。
     private static let serviceUUIDs: [CBUUID] = [
         CBUUID(string: "00001c00-d102-11e1-9b23-000efb0000b2"),
         CBUUID(string: "0000474d-0000-1000-8000-00805f9b34fb"),
@@ -42,30 +44,42 @@ final class EcBtpClockProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         CBUUID(string: "0000b363-d6d8-c7ec-bdf0-eab1bfc6bcbc"),
         CBUUID(string: "0000b364-d6d8-c7ec-bdf0-eab1bfc6bcbc")
     ]
-    private static let cccUUID = CBUUID(string: "00002902-0000-1000-8000-00805f9b34fb")
 
     private var central: CBCentralManager!
     private var peripherals: [UUID: CBPeripheral] = [:]
     private var watched = Set<UUID>()
+    /// 已发现的可写特征（按 peripheral 分组）。
+    private var writable: [UUID: [CBCharacteristic]] = [:]
     private var stopTimer: DispatchSourceTimer?
+    private var pushTimer: DispatchSourceTimer?
     private var active = false
     private var onLog: ((String) -> Void)?
 
     func start() {
         stop()
         active = true
-        self.onLog = { line in LocalDiagnosticLog.append("EC-BTP 探针：\(line)") }
+        self.onLog = { line in LocalDiagnosticLog.append("EC-BTP 推送：\(line)") }
         central = CBCentralManager(delegate: self, queue: .main)
-        let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now() + 60)
-        timer.setEventHandler { [weak self] in self?.stop() }
-        timer.resume()
-        stopTimer = timer
-        onLog?("启动 BLE 扫描（60 秒，只监听不发送）")
+
+        let stop = DispatchSource.makeTimerSource(queue: .main)
+        stop.schedule(deadline: .now() + 60)
+        stop.setEventHandler { [weak self] in self?.stop() }
+        stop.resume()
+        stopTimer = stop
+
+        // 每 10 秒重推一次，覆盖投屏启动后的窗口。
+        let push = DispatchSource.makeTimerSource(queue: .main)
+        push.schedule(deadline: .now() + 2, repeating: 10)
+        push.setEventHandler { [weak self] in self?.pushTimeToAll() }
+        push.resume()
+        pushTimer = push
+
+        onLog?("启动 BLE 扫描并主动推送时间（60 秒，官方 sendSyncTime 形状）")
     }
 
     func stop() {
         stopTimer?.cancel(); stopTimer = nil
+        pushTimer?.cancel(); pushTimer = nil
         guard active else { central = nil; return }
         active = false
         central?.stopScan()
@@ -73,9 +87,43 @@ final class EcBtpClockProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             p.delegate = nil
             if p.state == .connected { central?.cancelPeripheralConnection(p) }
         }
-        peripherals.removeAll(); watched.removeAll()
+        peripherals.removeAll(); watched.removeAll(); writable.removeAll()
         central = nil
         onLog = nil
+    }
+
+    /// 构造官方形状的时间帧：0x24 | 0x01 | LEN(12) | 8 字节小端时间戳 | XOR | 0x0A
+    private func syncTimeFrame() -> Data {
+        let now = Date()
+        let epochMs = Int64(now.timeIntervalSince1970 * 1000)
+        let offsetMs = Int64(TimeZone.current.secondsFromGMT(for: now)) * 1000
+        let shifted = UInt64(bitPattern: epochMs + offsetMs)
+        var payload = Data()
+        for shift in stride(from: 0, to: 64, by: 8) {
+            payload.append(UInt8(truncatingIfNeeded: shifted >> UInt64(shift)))
+        }
+        let len = UInt8(payload.count + 4) // LEN = payload + 4
+        var frame = Data([Frame.start, Frame.syncTime, len])
+        frame.append(payload)
+        var xor: UInt8 = 0
+        for byte in frame { xor ^= byte }
+        frame.append(xor)
+        frame.append(Frame.end)
+        return frame
+    }
+
+    private func pushTimeToAll() {
+        guard active else { return }
+        let frame = syncTimeFrame()
+        let hex = frame.map { String(format: "%02x", $0) }.joined()
+        for (id, chars) in writable {
+            guard let peripheral = peripherals[id], peripheral.state == .connected else { continue }
+            for characteristic in chars {
+                let writeType: CBCharacteristicWriteType = characteristic.properties.contains(.writeWithoutResponse) ? .withoutResponse : .withResponse
+                peripheral.writeValue(frame, for: characteristic, type: writeType)
+                onLog?("★ 推送时间帧到 \(peripheral.name ?? "?") 特征 \(characteristic.uuid.uuidString)（\(writeType == .withoutResponse ? "noRsp" : "rsp")）：\(hex)")
+            }
+        }
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
@@ -101,7 +149,7 @@ final class EcBtpClockProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         peripherals[id] = peripheral
         peripheral.delegate = self
         let name = peripheral.name ?? "(未命名)"
-        onLog?("发现 \(name)（RSSI \(RSSI)），连接并监听")
+        onLog?("发现 \(name)（RSSI \(RSSI)），连接以推送时间")
         central.connect(peripheral, options: nil)
     }
 
@@ -125,48 +173,31 @@ final class EcBtpClockProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
         guard active, let chars = service.characteristics else { return }
+        let id = peripheral.identifier
         for characteristic in chars {
-            let canNotify = characteristic.properties.contains(.notify) || characteristic.properties.contains(.indicate)
-            if canNotify {
-                peripheral.setNotifyValue(true, for: characteristic)
-                onLog?("订阅 \(peripheral.name ?? "?") 特征 \(characteristic.uuid.uuidString)")
+            let canWrite = characteristic.properties.contains(.write) || characteristic.properties.contains(.writeWithoutResponse)
+            if canWrite {
+                var list = writable[id] ?? []
+                if !list.contains(where: { $0.uuid == characteristic.uuid }) {
+                    list.append(characteristic)
+                    writable[id] = list
+                    onLog?("\(peripheral.name ?? "?") 可写特征 \(characteristic.uuid.uuidString)，准备推送")
+                }
             }
         }
+        // 发现可写特征后立即推一次，不等定时器。
+        if writable[id] != nil { pushTimeToAll() }
     }
 
-    func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+    func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
         if let error {
-            onLog?("订阅失败 \(characteristic.uuid.uuidString)：\(error.localizedDescription)")
+            onLog?("写入 \(characteristic.uuid.uuidString) 失败：\(error.localizedDescription)")
         }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         guard active, let data = characteristic.value else { return }
         let hex = data.map { String(format: "%02x", $0) }.joined()
-        // EC-BTP 帧：0x24 | CMD | LEN | payload | XOR | 0x0A
-        guard data.count >= 5, data[0] == Frame.start, data[data.count - 1] == Frame.end else {
-            onLog?("\(peripheral.name ?? "?") 非 EC-BTP 帧（\(data.count) 字节）：\(hex.prefix(40))")
-            return
-        }
-        let len = Int(data[2])
-        let payloadCount = len - 4
-        guard payloadCount >= 0, payloadCount + 5 == data.count else {
-            onLog?("\(peripheral.name ?? "?") 帧长度不符（len=\(len), 实际=\(data.count)）：\(hex.prefix(40))")
-            return
-        }
-        var xor: UInt8 = 0
-        for byte in data.prefix(data.count - 2) { xor ^= byte }
-        guard xor == data[data.count - 2] else {
-            onLog?("\(peripheral.name ?? "?") XOR 校验失败：\(hex.prefix(40))")
-            return
-        }
-        let cmd = data[1]
-        let label: String
-        switch cmd {
-        case Frame.syncTime: label = "CMD_SYNC_TIME（官方会回 8 字节时间戳，这条能持久化！）"
-        case Frame.queryTime: label = "CMD_QUERY_TIME（官方会回格式化时间字符串）"
-        default: label = "命令 0x\(String(format: "%02x", cmd))"
-        }
-        onLog?("★ \(peripheral.name ?? "?") 发来合法 EC-BTP 帧 \(label)，帧：\(hex)")
+        onLog?("\(peripheral.name ?? "?") 回帧（\(data.count) 字节）：\(hex.prefix(60))")
     }
 }
