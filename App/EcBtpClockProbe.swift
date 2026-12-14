@@ -201,18 +201,24 @@ final class EcBtpClockProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         guard active, let chars = service.characteristics else { return }
         let id = peripheral.identifier
         for characteristic in chars {
-            let canWrite = characteristic.properties.contains(.write) || characteristic.properties.contains(.writeWithoutResponse)
-            if canWrite {
-                var list = writable[id] ?? []
-                if !list.contains(where: { $0.uuid == characteristic.uuid }) {
-                    list.append(characteristic)
-                    writable[id] = list
-                    onLog?("\(peripheral.name ?? "?") 可写特征 \(characteristic.uuid.uuidString)，准备推送")
-                }
+            var props: [String] = []
+            if characteristic.properties.contains(.write) { props.append("w") }
+            if characteristic.properties.contains(.writeWithoutResponse) { props.append("wNr") }
+            if characteristic.properties.contains(.notify) { props.append("n") }
+            if characteristic.properties.contains(.indicate) { props.append("i") }
+            if characteristic.properties.contains(.read) { props.append("r") }
+            onLog?("\(peripheral.name ?? "?") 特征 \(characteristic.uuid.uuidString) 属性[\(props.joined(separator: ","))]")
+
+            // MOTO-HUB: 部分仪表特征声明为裸属性(0)或只 notify，但仍接受写入。
+            // 对所有已知 EC-BTP 特征都尝试写入，不因属性过滤而漏掉真仪表。
+            var list = writable[id] ?? []
+            if !list.contains(where: { $0.uuid == characteristic.uuid }) {
+                list.append(characteristic)
+                writable[id] = list
             }
         }
-        // 发现可写特征后立即推一次，不等定时器。
-        if writable[id] != nil { pushTimeToAll() }
+        // 发现特征后立即推一次。
+        pushTimeToAll()
     }
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
