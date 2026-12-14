@@ -53,6 +53,7 @@ final class EcBtpClockProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     private var stopTimer: DispatchSourceTimer?
     private var pushTimer: DispatchSourceTimer?
     private var active = false
+    private var pushRound = 0
     private var onLog: ((String) -> Void)?
 
     func start() {
@@ -92,36 +93,61 @@ final class EcBtpClockProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         onLog = nil
     }
 
-    /// 构造官方形状的时间帧：0x24 | 0x01 | LEN(12) | 8 字节小端时间戳 | XOR | 0x0A
-    private func syncTimeFrame() -> Data {
+    /// EC-BTP 帧封装：0x24 | CMD | LEN | payload | XOR | 0x0A
+    private func frame(command: UInt8, payload: Data) -> Data {
+        var out = Data([Frame.start, command, UInt8(payload.count + 4)])
+        out.append(payload)
+        var xor: UInt8 = 0
+        for byte in out { xor ^= byte }
+        out.append(xor)
+        out.append(Frame.end)
+        return out
+    }
+
+    /// 依次尝试 3 种时间帧形状（MOTO-HUB ClockLab 验证过的候选），每轮换一种。
+    private func frameForRound(_ round: Int) -> (label: String, data: Data) {
         let now = Date()
         let epochMs = Int64(now.timeIntervalSince1970 * 1000)
         let offsetMs = Int64(TimeZone.current.secondsFromGMT(for: now)) * 1000
-        let shifted = UInt64(bitPattern: epochMs + offsetMs)
-        var payload = Data()
-        for shift in stride(from: 0, to: 64, by: 8) {
-            payload.append(UInt8(truncatingIfNeeded: shifted >> UInt64(shift)))
+        switch round % 3 {
+        case 0:
+            // 官方 sendSyncTime 形状：epoch + 时区偏移，8 字节小端
+            var payload = Data()
+            let shifted = UInt64(bitPattern: epochMs + offsetMs)
+            for shift in stride(from: 0, to: 64, by: 8) {
+                payload.append(UInt8(truncatingIfNeeded: shifted >> UInt64(shift)))
+            }
+            return ("官方形状 epoch+offset(+\(offsetMs/3600000)h)", frame(command: Frame.syncTime, payload: payload))
+        case 1:
+            // 纯 UTC epoch，无时区偏移
+            var payload = Data()
+            let utc = UInt64(bitPattern: epochMs)
+            for shift in stride(from: 0, to: 64, by: 8) {
+                payload.append(UInt8(truncatingIfNeeded: utc >> UInt64(shift)))
+            }
+            return ("纯UTC epoch", frame(command: Frame.syncTime, payload: payload))
+        default:
+            // 格式化本地时间字符串（QUERY_TIME 形状）
+            let fmt = DateFormatter()
+            fmt.locale = Locale(identifier: "en_US_POSIX")
+            fmt.timeZone = .current
+            fmt.dateFormat = "dd.MM.yyyy HH:mm:ss:SSS"
+            return ("本地时间字符串", frame(command: Frame.queryTime, payload: Data(fmt.string(from: now).utf8)))
         }
-        let len = UInt8(payload.count + 4) // LEN = payload + 4
-        var frame = Data([Frame.start, Frame.syncTime, len])
-        frame.append(payload)
-        var xor: UInt8 = 0
-        for byte in frame { xor ^= byte }
-        frame.append(xor)
-        frame.append(Frame.end)
-        return frame
     }
 
     private func pushTimeToAll() {
         guard active else { return }
-        let frame = syncTimeFrame()
+        let choice = frameForRound(pushRound)
+        pushRound += 1
+        let frame = choice.data
         let hex = frame.map { String(format: "%02x", $0) }.joined()
         for (id, chars) in writable {
             guard let peripheral = peripherals[id], peripheral.state == .connected else { continue }
             for characteristic in chars {
                 let writeType: CBCharacteristicWriteType = characteristic.properties.contains(.writeWithoutResponse) ? .withoutResponse : .withResponse
                 peripheral.writeValue(frame, for: characteristic, type: writeType)
-                onLog?("★ 推送时间帧到 \(peripheral.name ?? "?") 特征 \(characteristic.uuid.uuidString)（\(writeType == .withoutResponse ? "noRsp" : "rsp")）：\(hex)")
+                onLog?("★ 第\(pushRound)轮推送[\(choice.label)]到 \(peripheral.name ?? "?") 特征 \(characteristic.uuid.uuidString)：\(hex)")
             }
         }
     }
